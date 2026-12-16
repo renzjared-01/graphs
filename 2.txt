@@ -1,0 +1,286 @@
+:- use_module(library(clpz)).
+
+price(dirt, 4).
+price(cobblestone, 6).
+price(sandstone, 8).
+price(bricks, 11).
+
+shelter(Blocks, TotalCost) :-
+    Blocks = [B1, B2, B3, B4, B5],
+    price(B1, C1),
+    price(B2, C2),
+    price(B3, C3),
+    price(B4, C4),
+    price(B5, C5),
+
+    B1 \= bricks,
+    B5 \= sandstone,
+    B1 \= B5,
+    B1 \= B2,
+    B5 \= B3,
+
+    (   B2 = B3,
+        B3 = B4
+    ;   B2 = B4,
+        B2 \= B3
+    ),
+
+    C1 + C5 #=< C2 + C3 + C4,
+    TotalCost #= C1 + C2 + C3 + C4 + C5,
+    TotalCost #< 31.
+
+
+
+
+## 2
+:- use_module(library(clpb)).
+
+% OR makes at least one true; pairwise exclusions make at most one true.
+one_of_four(A, B, C, D) :-
+    sat(A + B + C + D),
+    sat(~(A * B)),
+    sat(~(A * C)),
+    sat(~(A * D)),
+    sat(~(B * C)),
+    sat(~(B * D)),
+    sat(~(C * D)).
+
+evidence_order([
+    floor_plan = [F1, F2, F3, F4],
+    security_photo = [P1, P2, P3, P4],
+    audio_recording = [A1, A2, A3, A4],
+    keycard_log = [L1, L2, L3, L4]
+]) :-
+    % Each kind of evidence is used on exactly one turn.
+    one_of_four(F1, F2, F3, F4),
+    one_of_four(P1, P2, P3, P4),
+    one_of_four(A1, A2, A3, A4),
+    one_of_four(L1, L2, L3, L4),
+
+    % Every turn contains exactly one piece of evidence.
+    one_of_four(F1, P1, A1, L1),
+    one_of_four(F2, P2, A2, L2),
+    one_of_four(F3, P3, A3, L3),
+    one_of_four(F4, P4, A4, L4),
+
+    % The audio is presented on turn 1 or turn 2.
+    sat(A1 + A2),
+
+    % The floor plan must occur earlier than the photo.
+    sat(~(F1 * P1)),
+    sat(~(F2 * P1)),
+    sat(~(F3 * P1)),
+    sat(~(F4 * P1)),
+    sat(~(F2 * P2)),
+    sat(~(F3 * P2)),
+    sat(~(F4 * P2)),
+    sat(~(F3 * P3)),
+    sat(~(F4 * P3)),
+    sat(~(F4 * P4)),
+
+    % If audio is on turn 1, the log follows the photo immediately.
+    sat(A1 =< (P1 * L2 + P2 * L3 + P3 * L4)),
+
+    labeling([
+        F1, F2, F3, F4,
+        P1, P2, P3, P4,
+        A1, A2, A3, A4,
+        L1, L2, L3, L4
+    ]).
+
+
+
+## 3
+#[derive(Debug, PartialEq, Eq)]
+pub enum Expr {
+    Number(i32),
+    Add(Box<Expr>, Box<Expr>),
+    Subtract(Box<Expr>, Box<Expr>),
+    Multiply(Box<Expr>, Box<Expr>),
+    Divide(Box<Expr>, Box<Expr>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Token {
+    Number(i32),
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Open,
+    Close,
+}
+
+fn tokenize(source: &str) -> Result<Vec<Token>, String> {
+    let mut tokens = Vec::new();
+    let mut digits = String::new();
+
+    for character in source.chars() {
+        if character.is_ascii_digit() {
+            digits.push(character);
+            continue;
+        }
+
+        if !digits.is_empty() {
+            let number = digits
+                .parse::<i32>()
+                .map_err(|_| String::from("invalid expression"))?;
+            tokens.push(Token::Number(number));
+            digits.clear();
+        }
+
+        if !character.is_whitespace() {
+            let token = match character {
+                '+' => Token::Plus,
+                '-' => Token::Minus,
+                '*' => Token::Star,
+                '/' => Token::Slash,
+                '(' => Token::Open,
+                ')' => Token::Close,
+                _ => return Err(String::from("invalid expression")),
+            };
+            tokens.push(token);
+        }
+    }
+
+    if !digits.is_empty() {
+        let number = digits
+            .parse::<i32>()
+            .map_err(|_| String::from("invalid expression"))?;
+        tokens.push(Token::Number(number));
+    }
+
+    Ok(tokens)
+}
+
+struct Parser<'a> {
+    tokens: &'a [Token],
+    position: usize,
+}
+
+impl Parser<'_> {
+    fn parse_expr(&mut self) -> Result<Expr, String> {
+        let mut expression = self.parse_term()?;
+
+        loop {
+            let operator = match self.tokens.get(self.position) {
+                Some(Token::Plus) => Token::Plus,
+                Some(Token::Minus) => Token::Minus,
+                _ => break,
+            };
+            self.position += 1;
+
+            let right = self.parse_term()?;
+            expression = match operator {
+                Token::Plus => Expr::Add(Box::new(expression), Box::new(right)),
+                Token::Minus => Expr::Subtract(Box::new(expression), Box::new(right)),
+                _ => unreachable!("expression loop accepts only + or -"),
+            };
+        }
+
+        Ok(expression)
+    }
+
+    fn parse_term(&mut self) -> Result<Expr, String> {
+        let mut expression = self.parse_factor()?;
+
+        loop {
+            let operator = match self.tokens.get(self.position) {
+                Some(Token::Star) => Token::Star,
+                Some(Token::Slash) => Token::Slash,
+                _ => break,
+            };
+            self.position += 1;
+
+            let right = self.parse_factor()?;
+            expression = match operator {
+                Token::Star => Expr::Multiply(Box::new(expression), Box::new(right)),
+                Token::Slash => Expr::Divide(Box::new(expression), Box::new(right)),
+                _ => unreachable!("term loop accepts only * or /"),
+            };
+        }
+
+        Ok(expression)
+    }
+
+    fn parse_factor(&mut self) -> Result<Expr, String> {
+        match self.tokens.get(self.position) {
+            Some(Token::Number(value)) => {
+                let value = *value;
+                self.position += 1;
+                Ok(Expr::Number(value))
+            }
+            Some(Token::Open) => {
+                self.position += 1;
+                let expression = self.parse_expr()?;
+
+                if self.tokens.get(self.position) != Some(&Token::Close) {
+                    return Err(String::from("invalid expression"));
+                }
+
+                self.position += 1;
+                Ok(expression)
+            }
+            _ => Err(String::from("invalid expression")),
+        }
+    }
+}
+
+pub fn parse(source: &str) -> Result<Expr, String> {
+    let tokens = tokenize(source)?;
+    let mut parser = Parser {
+        tokens: &tokens,
+        position: 0,
+    };
+    let expression = parser.parse_expr()?;
+
+    if parser.position != tokens.len() {
+        return Err(String::from("invalid expression"));
+    }
+
+    Ok(expression)
+}
+
+pub fn eval(expression: &Expr) -> Result<i32, String> {
+    match expression {
+        Expr::Number(value) => Ok(*value),
+        Expr::Add(left, right) => Ok(eval(left)? + eval(right)?),
+        Expr::Subtract(left, right) => Ok(eval(left)? - eval(right)?),
+        Expr::Multiply(left, right) => Ok(eval(left)? * eval(right)?),
+        Expr::Divide(left, right) => {
+            let numerator = eval(left)?;
+            let denominator = eval(right)?;
+
+            if denominator == 0 {
+                return Err(String::from("division by zero"));
+            }
+
+            Ok(numerator / denominator)
+        }
+    }
+}
+
+pub fn evaluate(source: &str) -> Result<i32, String> {
+    let expression = parse(source)?;
+    eval(&expression)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn precedence_associativity_and_errors() {
+        assert_eq!(evaluate("12 + 3 * 4"), Ok(24));
+        assert_eq!(evaluate("10 - 3 - 2"), Ok(5));
+        assert_eq!(evaluate("(0 - 7) / 2"), Ok(-3));
+        assert_eq!(
+            evaluate("8 / (2 - 2)"),
+            Err(String::from("division by zero"))
+        );
+        assert_eq!(
+            evaluate("2(3 + 4)"),
+            Err(String::from("invalid expression"))
+        );
+    }
+}
