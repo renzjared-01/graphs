@@ -25,16 +25,65 @@ shelter(Blocks, TotalCost) :-
         B2 \= B3
     ),
 
+    % Optional: require at least three block types; sort/2 removes repeats and length/2 counts the unique list.
+    % sort(Blocks, Unique), length(Unique, TypeCount), TypeCount #>= 3,
+
+    % Optional: require the two end blocks to match.
+    % B1 = B5,
+
+    % Optional: require sandstone in position 3; member/2 checks whether an item occurs in a list.
+    % B3 = sandstone,
+
+    % Optional: require each of the four block types to appear at least once.
+    % member(dirt, Blocks), member(cobblestone, Blocks),
+    % member(sandstone, Blocks), member(bricks, Blocks),
+
+    % Optional: require every position to use a different type (impossible with only four types and five positions).
+    % sort(Blocks, Unique), length(Unique, 5),
+
+    % Optional: limit total cost to 28 logs; #=< is a CLP(Z) numeric constraint.
+    % TotalCost #=< 28,
+
+    % Optional: require at least two bricks; count_block/3 counts matching block atoms.
+    % count_block(bricks, Blocks, BrickCount), BrickCount #>= 2,
+
+    % Optional: forbid equal types in neighboring positions.
+    % B1 \= B2, B2 \= B3, B3 \= B4, B4 \= B5,
+
+    % Optional: require the middle three positions to cost at least 20 logs.
+    % C2 + C3 + C4 #>= 20,
+
     C1 + C5 #=< C2 + C3 + C4,
     TotalCost #= C1 + C2 + C3 + C4 + C5,
     TotalCost #< 31.
 
+
+% Hypothetical extra rule: require at least three distinct block types.
+% Query this variant instead of shelter/2 to include the extra requirement.
+shelter_with_three_types(Blocks, TotalCost) :-
+    shelter(Blocks, TotalCost),
+    at_least_three_block_types(Blocks).
+
+at_least_three_block_types(Blocks) :-
+    sort(Blocks, DistinctBlocks),
+    length(DistinctBlocks, DistinctCount),
+    DistinctCount #>= 3.
+
+% Count how many list elements unify with the requested block atom.
+count_block(_, [], 0).
+count_block(Block, [Head|Tail], Count) :-
+    count_block(Block, Tail, Rest),
+    (   Head = Block
+    ->  Count #= Rest + 1
+    ;   Count #= Rest
+    ).
 
 
 
 ## 2
 :- use_module(library(clpb)).
 
+% In CLP(B), + is OR, * is AND, and ~ is NOT; sat/1 requires its formula true.
 % OR makes at least one true; pairwise exclusions make at most one true.
 one_of_four(A, B, C, D) :-
     sat(A + B + C + D),
@@ -79,8 +128,37 @@ evidence_order([
     sat(~(F4 * P4)),
 
     % If audio is on turn 1, the log follows the photo immediately.
+    % In CLP(B), =< means implication, * means AND, and + means OR.
     sat(A1 =< (P1 * L2 + P2 * L3 + P3 * L4)),
 
+    % OPTIONAL ALTERNATIVE: require audio on turn 2 or 3 instead of turns 1 or 2.
+    % Replace the active sat(A1 + A2) above with this constraint.
+    % sat(A2 + A3),
+
+    % OPTIONAL ADDITION: require the photo on turn 3 or 4.
+    % sat(P3 + P4),
+
+    % OPTIONAL ADDITION: require the floor plan immediately before the photo.
+    % The OR lists all possible adjacent (floor-plan, photo) turn pairs.
+    % sat(F1 * P2 + F2 * P3 + F3 * P4),
+
+    % OPTIONAL ADDITION: require the keycard log before the security photo.
+    % These clauses forbid the log from sharing the photo's turn or following it.
+    % sat(~(L1 * P1)),
+    % sat(~(L2 * P1)),
+    % sat(~(L3 * P1)),
+    % sat(~(L4 * P1)),
+    % sat(~(L2 * P2)),
+    % sat(~(L3 * P2)),
+    % sat(~(L4 * P2)),
+    % sat(~(L3 * P3)),
+    % sat(~(L4 * P3)),
+    % sat(~(L4 * P4)),
+
+    % OPTIONAL ADDITION: audio cannot be on turn 1.
+    % sat(~A1),
+
+    % labeling/1 tries Boolean assignments that satisfy every sat/1 constraint.
     labeling([
         F1, F2, F3, F4,
         P1, P2, P3, P4,
@@ -89,8 +167,10 @@ evidence_order([
     ]).
 
 
+### 3
 
-## 3
+// The AST stores the meaning of an expression without storing its original text.
+// Box gives recursive children a fixed-size pointer, so Expr itself has finite size.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Expr {
     Number(i32),
@@ -100,6 +180,8 @@ pub enum Expr {
     Divide(Box<Expr>, Box<Expr>),
 }
 
+// Tokens are the small units the parser understands after whitespace is removed.
+// Keeping operators distinct from the AST makes parsing separate from evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Token {
     Number(i32),
@@ -111,6 +193,8 @@ enum Token {
     Close,
 }
 
+// Scan left to right, grouping each uninterrupted run of ASCII digits into one number.
+// Whitespace ends a number but does not become a token; unsupported characters are errors.
 fn tokenize(source: &str) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let mut digits = String::new();
@@ -121,6 +205,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             continue;
         }
 
+        // A non-digit ends the pending number. Parsing here also catches i32 overflow.
         if !digits.is_empty() {
             let number = digits
                 .parse::<i32>()
@@ -129,6 +214,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             digits.clear();
         }
 
+        // Ignore whitespace only after flushing digits, so "1 2" stays two number tokens.
         if !character.is_whitespace() {
             let token = match character {
                 '+' => Token::Plus,
@@ -143,6 +229,7 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
         }
     }
 
+    // The input may end immediately after its final digit run.
     if !digits.is_empty() {
         let number = digits
             .parse::<i32>()
@@ -153,12 +240,16 @@ fn tokenize(source: &str) -> Result<Vec<Token>, String> {
     Ok(tokens)
 }
 
+// The parser borrows tokens and advances one cursor; it never copies token contents.
 struct Parser<'a> {
     tokens: &'a [Token],
     position: usize,
 }
 
 impl Parser<'_> {
+    // Grammar: expr ::= term (("+" | "-") term)*
+    // Starting with a term gives * and / higher precedence than + and -.
+    // Replacing expression after each operator makes operators associate left to right.
     fn parse_expr(&mut self) -> Result<Expr, String> {
         let mut expression = self.parse_term()?;
 
@@ -170,7 +261,10 @@ impl Parser<'_> {
             };
             self.position += 1;
 
+            // Parsing the right side as a term keeps multiplication inside this operand.
             let right = self.parse_term()?;
+
+            // Nest the old tree on the left to preserve left associativity.
             expression = match operator {
                 Token::Plus => Expr::Add(Box::new(expression), Box::new(right)),
                 Token::Minus => Expr::Subtract(Box::new(expression), Box::new(right)),
@@ -181,6 +275,8 @@ impl Parser<'_> {
         Ok(expression)
     }
 
+    // Grammar: term ::= factor (("*" | "/") factor)*
+    // This loop also folds left, so 20 / 5 / 2 means (20 / 5) / 2.
     fn parse_term(&mut self) -> Result<Expr, String> {
         let mut expression = self.parse_factor()?;
 
@@ -192,6 +288,7 @@ impl Parser<'_> {
             };
             self.position += 1;
 
+            // Parse one factor at a time, then fold the operation into the tree.
             let right = self.parse_factor()?;
             expression = match operator {
                 Token::Star => Expr::Multiply(Box::new(expression), Box::new(right)),
@@ -203,30 +300,38 @@ impl Parser<'_> {
         Ok(expression)
     }
 
+    // Grammar: factor ::= integer | "(" expr ")".
+    // Parentheses recursively parse a full expression, then require a matching close token.
     fn parse_factor(&mut self) -> Result<Expr, String> {
         match self.tokens.get(self.position) {
             Some(Token::Number(value)) => {
+                // Copy the i32 value out of the borrowed token and consume that token.
                 let value = *value;
                 self.position += 1;
                 Ok(Expr::Number(value))
             }
             Some(Token::Open) => {
                 self.position += 1;
+                // Parenthesized syntax can contain the full expression grammar.
                 let expression = self.parse_expr()?;
 
                 if self.tokens.get(self.position) != Some(&Token::Close) {
                     return Err(String::from("invalid expression"));
                 }
 
+                // Consume the closing parenthesis so the caller resumes after this factor.
                 self.position += 1;
                 Ok(expression)
             }
+            // Any other token here means a number or parenthesized expression was expected.
             _ => Err(String::from("invalid expression")),
         }
     }
 }
 
+// Parse the expression and require EOF: a valid prefix such as "1 2" is not enough.
 pub fn parse(source: &str) -> Result<Expr, String> {
+    // `?` preserves the tokenizer's error and avoids trying to parse bad characters.
     let tokens = tokenize(source)?;
     let mut parser = Parser {
         tokens: &tokens,
@@ -234,6 +339,7 @@ pub fn parse(source: &str) -> Result<Expr, String> {
     };
     let expression = parser.parse_expr()?;
 
+    // A successful parse must consume every token, not just a valid prefix.
     if parser.position != tokens.len() {
         return Err(String::from("invalid expression"));
     }
@@ -241,13 +347,18 @@ pub fn parse(source: &str) -> Result<Expr, String> {
     Ok(expression)
 }
 
+// Evaluate only after parsing. Borrow the tree so callers keep ownership of the AST.
+// The problem guarantees arithmetic fits i32 except for division by zero.
 pub fn eval(expression: &Expr) -> Result<i32, String> {
     match expression {
+        // Literal leaves already contain their result.
         Expr::Number(value) => Ok(*value),
+        // `?` returns a child error immediately; otherwise combine the child values.
         Expr::Add(left, right) => Ok(eval(left)? + eval(right)?),
         Expr::Subtract(left, right) => Ok(eval(left)? - eval(right)?),
         Expr::Multiply(left, right) => Ok(eval(left)? * eval(right)?),
         Expr::Divide(left, right) => {
+            // Evaluate both child expressions first; zero is an evaluation error, not syntax.
             let numerator = eval(left)?;
             let denominator = eval(right)?;
 
@@ -260,6 +371,7 @@ pub fn eval(expression: &Expr) -> Result<i32, String> {
     }
 }
 
+// Keep the public workflow explicit: parse first, and evaluate only a valid AST.
 pub fn evaluate(source: &str) -> Result<i32, String> {
     let expression = parse(source)?;
     eval(&expression)
@@ -269,6 +381,7 @@ pub fn evaluate(source: &str) -> Result<i32, String> {
 mod tests {
     use super::*;
 
+    // These examples catch precedence, left associativity, parentheses, and zero division.
     #[test]
     fn precedence_associativity_and_errors() {
         assert_eq!(evaluate("12 + 3 * 4"), Ok(24));
